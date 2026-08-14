@@ -1,0 +1,9 @@
+schema = 1
+name = "cpu-claim"
+package = "cpu-claim"
+binary = "cpu-claim"
+arguments = ["mcp", "serve"]
+gate = ["./check.py", "verify"]
+
+[state]
+mode = "stateless"

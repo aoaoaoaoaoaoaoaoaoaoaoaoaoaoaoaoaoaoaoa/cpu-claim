@@ -1,0 +1,6 @@
+# Non-versioned on purpose: use the active system rustup channel.
+
+[toolchain]
+channel = "stable"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

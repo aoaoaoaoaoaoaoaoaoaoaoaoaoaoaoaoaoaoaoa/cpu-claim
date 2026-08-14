@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -eq 0 ]]; then
+  printf 'usage: cpu-lanes COMMAND [ARG]...\n' >&2
+  exit 64
+fi
+if [[ ${CPU_LANES_ACTIVE:-0} == 1 ]]; then
+  exec "$@"
+fi
+
+manifest=${HOME}/.config/affinity-lanes
+if [[ -r $manifest ]]; then
+  # shellcheck source=/dev/null
+  source "$manifest"
+fi
+
+claim_root=${CPU_CLAIM_RUNTIME_DIR:-}
+if [[ -z $claim_root && -n ${XDG_RUNTIME_DIR:-} ]]; then
+  claim_root=${XDG_RUNTIME_DIR}/cpu-claim
+fi
+claimed=0
+if [[ -n $claim_root && -f $claim_root/priority.lock ]]; then
+  exec {claim_fd}<"$claim_root/priority.lock"
+  if /usr/bin/flock --shared --nonblock "$claim_fd"; then
+    /usr/bin/flock --unlock "$claim_fd"
+  else
+    claimed=1
+  fi
+  exec {claim_fd}<&-
+fi
+
+if (( claimed )); then
+  : "${REMAINDER_CPUSET:?claimed priority lanes require REMAINDER_CPUSET in $manifest}"
+fi
+
+argv=("$@")
+if (( claimed )); then
+  argv=(/usr/bin/taskset --cpu-list "$REMAINDER_CPUSET" "${argv[@]}")
+fi
+if [[ -n ${BULK_NICE:-} ]]; then
+  [[ $BULK_NICE =~ ^([0-9]|1[0-9])$ ]] || {
+    printf 'cpu-lanes: BULK_NICE must be an integer from 0 through 19\n' >&2
+    exit 78
+  }
+  argv=(/usr/bin/nice -n "$BULK_NICE" "${argv[@]}")
+fi
+
+scope=()
+if [[ -n ${BULK_CPU_WEIGHT:-} ]]; then
+  if [[ ! $BULK_CPU_WEIGHT =~ ^[0-9]+$ ]] ||
+    (( BULK_CPU_WEIGHT < 1 || BULK_CPU_WEIGHT > 10000 )); then
+    printf 'cpu-lanes: BULK_CPU_WEIGHT must be an integer from 1 through 10000\n' >&2
+    exit 78
+  fi
+  scope+=(--property="CPUWeight=$BULK_CPU_WEIGHT")
+fi
+scope+=(
+  --property=KillMode=control-group
+  --property="MemoryMax=${BULK_MEMORY_MAX_BYTES:-34359738368}"
+  --property="TasksMax=${BULK_TASKS_MAX:-16384}"
+)
+if (( claimed )); then
+  scope+=(--property="AllowedCPUs=$REMAINDER_CPUSET")
+fi
+
+runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(/usr/bin/id -u)}
+if [[ $runtime_dir == /* && -S $runtime_dir/bus ]]; then
+  export XDG_RUNTIME_DIR=$runtime_dir
+  export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$runtime_dir/bus}
+fi
+
+export CPU_LANES_ACTIVE=1
+if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+  exec systemd-run --user --scope --quiet --collect "${scope[@]}" "${argv[@]}"
+fi
+exec "${argv[@]}"

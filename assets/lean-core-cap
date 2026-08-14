@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+tool=${0##*/}
+case "$tool" in
+  lean|lake|leanc|leanmake) ;;
+  *)
+    printf 'lean-core-cap: unsupported tool name: %s\n' "$tool" >&2
+    exit 64
+    ;;
+esac
+
+real=$(/usr/bin/elan which "$tool")
+lanes=${HOME}/.local/libexec/cpu-lanes
+if [ -x "$lanes" ]; then
+  exec "$lanes" "$real" "$@"
+fi
+exec "$real" "$@"
