@@ -729,8 +729,8 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libmcp"
-version = "2.1.0"
-source = "git+https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/libmcp.git?rev=62c6b44ba927a16191c9e50cb6862578784913e8#62c6b44ba927a16191c9e50cb6862578784913e8"
+version = "2.2.0"
+source = "git+https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/libmcp.git?rev=98efebdc031f8e2d93fdb56f1382beeb9b19a6e5#98efebdc031f8e2d93fdb56f1382beeb9b19a6e5"
 dependencies = [
  "libmcp-derive",
  "rustix",
@@ -747,8 +747,8 @@ dependencies = [
 
 [[package]]
 name = "libmcp-derive"
-version = "2.1.0"
-source = "git+https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/libmcp.git?rev=62c6b44ba927a16191c9e50cb6862578784913e8#62c6b44ba927a16191c9e50cb6862578784913e8"
+version = "2.2.0"
+source = "git+https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/libmcp.git?rev=98efebdc031f8e2d93fdb56f1382beeb9b19a6e5#98efebdc031f8e2d93fdb56f1382beeb9b19a6e5"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
