@@ -17,7 +17,7 @@ version = "0.2.0"
 clap = { version = "4.5", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 fs2 = "0.4"
-libmcp = { git = "https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/libmcp.git", rev = "540693847b3e2c766b0776527a520482e267ca9e" }
+libmcp = { git = "https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/libmcp.git", rev = "2dae0187c71452e28b43c6b6b182e1b0fea8bba4" }
 rmcp = { version = "0.16", features = ["server", "macros", "transport-io"] }
 rustix = { version = "1", features = ["process"] }
 schemars = "1"
