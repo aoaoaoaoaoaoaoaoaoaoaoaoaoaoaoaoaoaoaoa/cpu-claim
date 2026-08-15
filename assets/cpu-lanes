@@ -15,19 +15,17 @@ if [[ -r $manifest ]]; then
   source "$manifest"
 fi
 
-claim_root=${CPU_CLAIM_RUNTIME_DIR:-}
-if [[ -z $claim_root && -n ${XDG_RUNTIME_DIR:-} ]]; then
-  claim_root=${XDG_RUNTIME_DIR}/cpu-claim
-fi
 claimed=0
-if [[ -n $claim_root && -f $claim_root/priority.lock ]]; then
-  exec {claim_fd}<"$claim_root/priority.lock"
-  if /usr/bin/flock --shared --nonblock "$claim_fd"; then
-    /usr/bin/flock --unlock "$claim_fd"
-  else
-    claimed=1
-  fi
-  exec {claim_fd}<&-
+claim_probe=${HOME}/.local/bin/cpu-claim
+[[ -x $claim_probe ]] || {
+  printf 'cpu-lanes: missing claim probe: %s\n' "$claim_probe" >&2
+  exit 69
+}
+if "$claim_probe" probe; then
+  claimed=1
+else
+  probe_status=$?
+  (( probe_status == 1 )) || exit "$probe_status"
 fi
 
 if (( claimed )); then

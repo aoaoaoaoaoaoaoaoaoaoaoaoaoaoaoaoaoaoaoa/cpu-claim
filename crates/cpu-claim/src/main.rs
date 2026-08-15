@@ -1,17 +1,18 @@
-mod lease;
+mod claim;
 mod server;
 
-use std::process::ExitCode;
+use std::{ffi::OsString, process::ExitCode, time::Duration};
 
 use clap::{Parser, Subcommand};
 
-#[cfg(test)]
-use libmcp_testkit as _;
-
-use crate::lease::{ClaimError, ClaimStatus, ClaimStore};
+use crate::claim::{ClaimStatus, ClaimSystem, DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, RunOutcome};
 
 #[derive(Parser)]
-#[command(author, version, about = "Advisory priority CPU lane claims")]
+#[command(
+    author,
+    version,
+    about = "Priority CPU work bound to one systemd scope"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -28,10 +29,15 @@ enum Command {
     Status,
     /// Exit successfully when the priority lanes are claimed.
     Probe,
-    /// Hold a claim until interrupted.
-    Hold {
+    /// Wait for the lanes, then run a command as the complete claim lifetime.
+    #[command(trailing_var_arg = true)]
+    Run {
         #[arg(long)]
         purpose: String,
+        #[arg(long, default_value_t = DEFAULT_WAIT_SECONDS)]
+        timeout_seconds: u64,
+        #[arg(required = true, allow_hyphen_values = true)]
+        command: Vec<OsString>,
     },
 }
 
@@ -47,41 +53,73 @@ async fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) => {
             eprintln!("cpu-claim: {error}");
-            ExitCode::FAILURE
+            ExitCode::from(70)
         }
     }
 }
 
 async fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let command = Cli::parse().command;
-    let store = ClaimStore::discover()?;
+    let system = ClaimSystem::connect().await?;
     match command {
         Command::Mcp {
             command: McpCommand::Serve,
-        } => server::serve(store).await?,
-        Command::Status => println!("{}", server::render_status(store.status()?)),
+        } => server::serve(system).await?,
+        Command::Status => println!("{}", server::render_status(system.status().await?)),
         Command::Probe => {
-            return Ok(match store.status()? {
+            return Ok(match system.status().await? {
                 ClaimStatus::Claimed(_) => ExitCode::SUCCESS,
                 ClaimStatus::Free => ExitCode::from(1),
             });
         }
-        Command::Hold { purpose } => {
-            let guard = match store.acquire(&purpose) {
-                Ok(guard) => guard,
-                Err(ClaimError::Occupied(record)) => {
-                    let owner = record.map_or_else(
-                        || "unknown owner".to_owned(),
-                        |record| format!("pid {} for `{}`", record.pid, record.purpose),
+        Command::Run {
+            purpose,
+            timeout_seconds,
+            command,
+        } => {
+            if !(1..=MAX_WAIT_SECONDS).contains(&timeout_seconds) {
+                return Err(
+                    format!("timeout_seconds must be between 1 and {MAX_WAIT_SECONDS}").into(),
+                );
+            }
+            return match system
+                .run(&purpose, &command, Duration::from_secs(timeout_seconds))
+                .await?
+            {
+                RunOutcome::Executed(status) => Ok(exit_code(status)),
+                RunOutcome::TimedOut(Some(owner)) => {
+                    let pid = owner
+                        .representative_pid
+                        .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
+                    eprintln!(
+                        "cpu-claim: timed out after {timeout_seconds}s waiting for pid {pid} running `{}`",
+                        owner.purpose
                     );
-                    return Err(format!("priority lanes are already claimed by {owner}").into());
+                    Ok(ExitCode::from(75))
                 }
-                Err(error) => return Err(error.into()),
+                RunOutcome::TimedOut(None) => {
+                    eprintln!(
+                        "cpu-claim: timed out after {timeout_seconds}s waiting for scope creation"
+                    );
+                    Ok(ExitCode::from(75))
+                }
             };
-            println!("priority lanes claimed | pid={}", guard.record().pid);
-            tokio::signal::ctrl_c().await?;
-            drop(guard);
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn exit_code(status: std::process::ExitStatus) -> ExitCode {
+    if let Some(code) = status.code().and_then(|code| u8::try_from(code).ok()) {
+        return ExitCode::from(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+
+        if let Some(signal) = status.signal() {
+            return ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX));
+        }
+    }
+    ExitCode::FAILURE
 }

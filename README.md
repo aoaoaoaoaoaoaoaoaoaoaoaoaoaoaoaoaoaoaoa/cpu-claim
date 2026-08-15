@@ -1,22 +1,24 @@
 # cpu-claim
 
-Advisory exclusive claim over externally configured priority CPU lanes.
+Run one process tree on the priority CPUs.
 
 MCP tools:
 
-- `cpu.claim`: hold the lanes for this MCP process
-- `cpu.status`: inspect the live claimant
-- `cpu.release`: release this process's claim
+- `cpu.status`: inspect the live scope
+- `cpu.wait`: block until the lanes are free or a timeout elapses
 
-The claim is an exclusive kernel lock beneath `$XDG_RUNTIME_DIR/cpu-claim`.
-Process death releases it. The remaining file is inert metadata.
+`cpu-claim run --purpose TEXT -- COMMAND...` waits, then starts the fixed
+`cpu-priority-claim.scope`. Its cgroup is the claim; inherited scheduler
+affinity enforces the configured CPU set. The claim ends when its last process
+exits.
 
 `cpu-lanes COMMAND...` runs bulk work at low scheduler priority. At launch, it
-excludes priority CPUs only when the same kernel lock is held.
+excludes priority CPUs only while the claim scope exists.
 
 ```bash
 ./check.py verify
 cargo run -p cpu-claim -- mcp serve
+cargo run -p cpu-claim -- run --purpose measurement -- COMMAND...
 ./scripts/install-local.sh
 ```
 

@@ -4,25 +4,28 @@ resolver = "3"
 
 [workspace.package]
 categories = ["development-tools"]
-description = "Crash-proof advisory CPU lane claims for coding agents"
+description = "Crash-proof priority CPU process scopes for coding agents"
 edition = "2024"
 keywords = ["agents", "cpu", "mcp", "scheduling"]
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/cpu-claim"
 rust-version = "1.97"
-version = "0.1.0"
+version = "0.2.0"
 
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 fs2 = "0.4"
 libmcp = { git = "https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/libmcp.git", rev = "62c6b44ba927a16191c9e50cb6862578784913e8" }
 rmcp = { version = "0.16", features = ["server", "macros", "transport-io"] }
+rustix = { version = "1", features = ["process"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["io-std", "macros", "rt-multi-thread", "signal"] }
+tokio = { version = "1", features = ["io-std", "macros", "process", "rt-multi-thread", "time"] }
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 
 [workspace.lints.rust]
 warnings = "deny"

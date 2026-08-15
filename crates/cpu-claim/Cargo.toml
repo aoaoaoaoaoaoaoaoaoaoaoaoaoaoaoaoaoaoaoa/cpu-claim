@@ -12,17 +12,17 @@ version.workspace = true
 
 [dependencies]
 clap.workspace = true
+futures-util.workspace = true
 fs2.workspace = true
 libmcp.workspace = true
 rmcp.workspace = true
+rustix.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-
-[dev-dependencies]
-libmcp-testkit = { git = "https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/libmcp.git", rev = "62c6b44ba927a16191c9e50cb6862578784913e8" }
+zbus.workspace = true
 
 [lints]
 workspace = true

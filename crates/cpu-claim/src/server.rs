@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{sync::Arc, time::Duration};
 
 use libmcp::RenderMode;
 use rmcp::{
@@ -11,12 +11,11 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::lease::{ClaimError, ClaimGuard, ClaimRecord, ClaimStatus, ClaimStore};
+use crate::claim::{ClaimRecord, ClaimStatus, ClaimSystem, DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS};
 
 #[derive(Clone)]
 pub(crate) struct CpuClaimServer {
-    store: ClaimStore,
-    owned: Arc<Mutex<Option<ClaimGuard>>>,
+    system: ClaimSystem,
     tool_router: rmcp::handler::server::tool::ToolRouter<Self>,
 }
 
@@ -27,14 +26,15 @@ struct RenderArgs {
     render: RenderMode,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ClaimArgs {
+struct WaitArgs {
+    #[serde(default = "default_wait_seconds")]
     #[schemars(
-        description = "Short freeform account of the experiment or measurement requiring priority lanes.",
-        length(min = 1, max = 240)
+        description = "Maximum seconds to wait. Defaults to 1800 seconds.",
+        range(min = 1, max = 7200)
     )]
-    purpose: String,
+    timeout_seconds: u64,
     #[serde(default)]
     render: RenderMode,
 }
@@ -48,10 +48,10 @@ enum ClaimState {
 
 #[derive(Clone, Debug, JsonSchema, Serialize)]
 struct ClaimOwnerOutput {
-    pid: u32,
-    acquired_at_unix_ms: u64,
+    active_since_unix_ms: u64,
+    process_count: usize,
     purpose: String,
-    this_server: bool,
+    representative_pid: Option<u32>,
 }
 
 #[derive(Clone, Debug, JsonSchema, Serialize)]
@@ -60,79 +60,32 @@ struct ClaimOutput {
     owner: Option<ClaimOwnerOutput>,
 }
 
+#[derive(Clone, Copy, Debug, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WaitOutcome {
+    Free,
+    TimedOut,
+}
+
+#[derive(Clone, Debug, JsonSchema, Serialize)]
+struct WaitOutput {
+    outcome: WaitOutcome,
+    timeout_seconds: u64,
+    owner: Option<ClaimOwnerOutput>,
+}
+
 #[tool_router]
 impl CpuClaimServer {
-    fn new(store: ClaimStore) -> Self {
+    fn new(system: ClaimSystem) -> Self {
         Self {
-            store,
-            owned: Arc::new(Mutex::new(None)),
+            system,
             tool_router: Self::tool_router(),
-        }
-    }
-
-    fn lock_owned(&self) -> Result<MutexGuard<'_, Option<ClaimGuard>>, McpError> {
-        self.owned.lock().map_err(|_| {
-            McpError::internal_error("CPU claim owner lock is poisoned".to_owned(), None)
-        })
-    }
-
-    fn inspect(&self) -> Result<ClaimOutput, McpError> {
-        if let Some(guard) = self.lock_owned()?.as_ref() {
-            return Ok(claimed_output(Some(guard.record().clone()), true));
-        }
-        self.store
-            .status()
-            .map(status_output)
-            .map_err(internal_error)
-    }
-
-    #[tool(
-        name = "cpu.claim",
-        description = "Exclusively claim the externally configured priority CPU lanes for this Codex instance. The kernel releases the claim if the MCP process dies.",
-        annotations(
-            title = "Claim priority CPU lanes",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        ),
-        output_schema = output_schema::<ClaimOutput>()
-    )]
-    async fn claim(
-        &self,
-        Parameters(args): Parameters<ClaimArgs>,
-    ) -> Result<CallToolResult, McpError> {
-        let mut owned = self.lock_owned()?;
-        if let Some(guard) = owned.as_ref() {
-            if guard.record().purpose != libmcp::collapse_inline_whitespace(&args.purpose) {
-                return Err(McpError::invalid_request(
-                    "this Codex instance already owns the priority lanes for another purpose; release before changing purpose".to_owned(),
-                    None,
-                ));
-            }
-            return render(
-                claimed_output(Some(guard.record().clone()), true),
-                args.render,
-            );
-        }
-
-        match self.store.acquire(&args.purpose) {
-            Ok(guard) => {
-                let output = claimed_output(Some(guard.record().clone()), true);
-                *owned = Some(guard);
-                render(output, args.render)
-            }
-            Err(ClaimError::Occupied(record)) => Err(McpError::invalid_request(
-                occupied_message(record.as_ref()),
-                record.and_then(|record| serde_json::to_value(record).ok()),
-            )),
-            Err(error) => Err(internal_error(error)),
         }
     }
 
     #[tool(
         name = "cpu.status",
-        description = "Report whether the priority CPU lanes are free or claimed and identify the live claimant when available.",
+        description = "Report whether the fixed priority-CPU scope exists and summarize its live process tree.",
         annotations(
             title = "Read priority CPU claim",
             read_only_hint = true,
@@ -146,40 +99,38 @@ impl CpuClaimServer {
         &self,
         Parameters(args): Parameters<RenderArgs>,
     ) -> Result<CallToolResult, McpError> {
-        render(self.inspect()?, args.render)
+        let status = self.system.status().await.map_err(internal_error)?;
+        render(status_output(status), args.render)
     }
 
     #[tool(
-        name = "cpu.release",
-        description = "Release this Codex instance's priority CPU claim. A process cannot release another instance's claim.",
+        name = "cpu.wait",
+        description = "Sleep until the priority-CPU scope disappears or the timeout elapses. Defaults to 1800 seconds; this is not a reservation.",
         annotations(
-            title = "Release priority CPU lanes",
-            read_only_hint = false,
+            title = "Wait for free priority CPUs",
+            read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = false
         ),
-        output_schema = output_schema::<ClaimOutput>()
+        output_schema = output_schema::<WaitOutput>()
     )]
-    async fn release(
+    async fn wait(
         &self,
-        Parameters(args): Parameters<RenderArgs>,
+        Parameters(args): Parameters<WaitArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.lock_owned()?.take();
-        if guard.is_some() {
-            drop(guard);
-            return render(free_output(), args.render);
+        if !(1..=MAX_WAIT_SECONDS).contains(&args.timeout_seconds) {
+            return Err(McpError::invalid_params(
+                format!("timeout_seconds must be between 1 and {MAX_WAIT_SECONDS}"),
+                None,
+            ));
         }
-        match self.store.status().map_err(internal_error)? {
-            ClaimStatus::Free => render(free_output(), args.render),
-            ClaimStatus::Claimed(record) => Err(McpError::invalid_request(
-                format!(
-                    "priority lanes are owned by another Codex instance; {}",
-                    occupied_message(record.as_ref())
-                ),
-                record.and_then(|record| serde_json::to_value(record).ok()),
-            )),
-        }
+        let status = self
+            .system
+            .wait_until_free(Duration::from_secs(args.timeout_seconds))
+            .await
+            .map_err(internal_error)?;
+        render(wait_output(status, args.timeout_seconds), args.render)
     }
 }
 
@@ -188,7 +139,7 @@ impl ServerHandler for CpuClaimServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo {
             instructions: Some(
-                "Use cpu.claim only while work requires the externally configured priority CPU lanes; release when that work ends. cpu.status is advisory machine coordination, not an experiment protocol."
+                "Inspect with cpu.status. Use one cpu.wait call instead of polling. Run protected work with `cpu-claim run --purpose TEXT -- COMMAND...`; it waits and owns the claim for exactly the live cgroup lifetime. cpu.wait is not a reservation."
                     .into(),
             ),
             capabilities: ServerCapabilities::builder().enable_tools().build(),
@@ -202,47 +153,67 @@ impl ServerHandler for CpuClaimServer {
     }
 }
 
-pub(crate) async fn serve(store: ClaimStore) -> Result<(), Box<dyn std::error::Error>> {
-    let service = CpuClaimServer::new(store).serve(stdio()).await?;
+pub(crate) async fn serve(system: ClaimSystem) -> Result<(), Box<dyn std::error::Error>> {
+    let service = CpuClaimServer::new(system).serve(stdio()).await?;
     let _reason = service.waiting().await?;
     Ok(())
 }
 
 pub(crate) fn render_status(status: ClaimStatus) -> String {
-    porcelain(&status_output(status))
+    status_output(status).porcelain()
 }
 
 fn status_output(status: ClaimStatus) -> ClaimOutput {
     match status {
-        ClaimStatus::Free => free_output(),
-        ClaimStatus::Claimed(record) => claimed_output(record, false),
+        ClaimStatus::Free => ClaimOutput {
+            state: ClaimState::Free,
+            owner: None,
+        },
+        ClaimStatus::Claimed(record) => ClaimOutput {
+            state: ClaimState::Claimed,
+            owner: Some(record.into()),
+        },
     }
 }
 
-fn free_output() -> ClaimOutput {
-    ClaimOutput {
-        state: ClaimState::Free,
-        owner: None,
+fn wait_output(status: ClaimStatus, timeout_seconds: u64) -> WaitOutput {
+    match status {
+        ClaimStatus::Free => WaitOutput {
+            outcome: WaitOutcome::Free,
+            timeout_seconds,
+            owner: None,
+        },
+        ClaimStatus::Claimed(record) => WaitOutput {
+            outcome: WaitOutcome::TimedOut,
+            timeout_seconds,
+            owner: Some(record.into()),
+        },
     }
 }
 
-fn claimed_output(record: Option<ClaimRecord>, this_server: bool) -> ClaimOutput {
-    ClaimOutput {
-        state: ClaimState::Claimed,
-        owner: record.map(|record| ClaimOwnerOutput {
-            pid: record.pid,
-            acquired_at_unix_ms: record.acquired_at_unix_ms,
+impl From<ClaimRecord> for ClaimOwnerOutput {
+    fn from(record: ClaimRecord) -> Self {
+        Self {
+            active_since_unix_ms: record.active_since_unix_ms,
+            process_count: record.process_count,
             purpose: record.purpose,
-            this_server,
-        }),
+            representative_pid: record.representative_pid,
+        }
     }
 }
 
-fn render(output: ClaimOutput, mode: RenderMode) -> Result<CallToolResult, McpError> {
+trait Porcelain {
+    fn porcelain(&self) -> String;
+}
+
+fn render<T: Porcelain + Serialize>(
+    output: T,
+    mode: RenderMode,
+) -> Result<CallToolResult, McpError> {
     match mode {
-        RenderMode::Porcelain => Ok(CallToolResult::success(vec![Content::text(porcelain(
-            &output,
-        ))])),
+        RenderMode::Porcelain => Ok(CallToolResult::success(vec![Content::text(
+            output.porcelain(),
+        )])),
         RenderMode::Json => serde_json::to_value(output)
             .map(|value| CallToolResult {
                 content: Vec::new(),
@@ -254,36 +225,41 @@ fn render(output: ClaimOutput, mode: RenderMode) -> Result<CallToolResult, McpEr
     }
 }
 
-fn porcelain(output: &ClaimOutput) -> String {
-    let Some(owner) = output.owner.as_ref() else {
-        return match output.state {
-            ClaimState::Free => "priority lanes free".to_owned(),
-            ClaimState::Claimed => "priority lanes claimed | owner metadata unavailable".to_owned(),
-        };
-    };
-    format!(
-        "priority lanes claimed | owner={} | pid={} | since_ms={} | purpose={}",
-        if owner.this_server {
-            "this Codex"
-        } else {
-            "other"
-        },
-        owner.pid,
-        owner.acquired_at_unix_ms,
-        owner.purpose
-    )
+impl Porcelain for ClaimOutput {
+    fn porcelain(&self) -> String {
+        self.owner.as_ref().map_or_else(
+            || "priority lanes free".to_owned(),
+            |owner| format!("priority lanes claimed | {}", owner.porcelain()),
+        )
+    }
 }
 
-fn occupied_message(record: Option<&ClaimRecord>) -> String {
-    record.map_or_else(
-        || "priority lanes are already claimed; owner metadata is unavailable".to_owned(),
-        |record| {
-            format!(
-                "priority lanes are already claimed by pid {} for `{}`",
-                record.pid, record.purpose
-            )
-        },
-    )
+impl Porcelain for WaitOutput {
+    fn porcelain(&self) -> String {
+        match (&self.outcome, &self.owner) {
+            (WaitOutcome::Free, _) => "priority lanes free".to_owned(),
+            (WaitOutcome::TimedOut, Some(owner)) => format!(
+                "wait timed out after {}s | {}",
+                self.timeout_seconds,
+                owner.porcelain()
+            ),
+            (WaitOutcome::TimedOut, None) => {
+                format!("wait timed out after {}s", self.timeout_seconds)
+            }
+        }
+    }
+}
+
+impl ClaimOwnerOutput {
+    fn porcelain(&self) -> String {
+        let pid = self
+            .representative_pid
+            .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
+        format!(
+            "pid={pid} | processes={} | since_ms={} | purpose={}",
+            self.process_count, self.active_since_unix_ms, self.purpose
+        )
+    }
 }
 
 fn output_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
@@ -292,4 +268,8 @@ fn output_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
 
 fn internal_error(error: impl std::fmt::Display) -> McpError {
     McpError::internal_error(format!("CPU claim operation failed: {error}"), None)
+}
+
+const fn default_wait_seconds() -> u64 {
+    DEFAULT_WAIT_SECONDS
 }
