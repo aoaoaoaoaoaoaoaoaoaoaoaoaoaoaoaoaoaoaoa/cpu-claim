@@ -134,6 +134,10 @@ impl CpuClaimServer {
     }
 }
 
+#[allow(
+    clippy::unused_async_trait_impl,
+    reason = "the tool_handler macro emits async protocol methods"
+)]
 #[tool_handler]
 impl ServerHandler for CpuClaimServer {
     fn get_info(&self) -> ServerInfo {

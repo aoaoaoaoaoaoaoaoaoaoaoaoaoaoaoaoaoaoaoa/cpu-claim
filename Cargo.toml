@@ -10,7 +10,7 @@ keywords = ["agents", "cpu", "mcp", "scheduling"]
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/aoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoaoa/cpu-claim"
-rust-version = "1.97"
+rust-version = "1.98.0"
 version = "0.2.0"
 
 [workspace.dependencies]
