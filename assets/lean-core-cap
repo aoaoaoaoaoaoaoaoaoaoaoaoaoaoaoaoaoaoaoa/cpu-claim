@@ -10,9 +10,8 @@ case "$tool" in
     ;;
 esac
 
-real=$(/usr/bin/elan which "$tool")
 lanes=${HOME}/.local/libexec/cpu-lanes
 if [ -x "$lanes" ]; then
-  exec "$lanes" "$real" "$@"
+  exec "$lanes" /usr/bin/env "--argv0=$tool" /usr/bin/elan "$@"
 fi
-exec "$real" "$@"
+exec /usr/bin/env "--argv0=$tool" /usr/bin/elan "$@"
