@@ -45,6 +45,7 @@ if [[ -n ${BULK_NICE:-} ]]; then
 fi
 
 scope=()
+scope+=(--description="bulk work: ${1##*/}")
 if [[ -n ${BULK_CPU_WEIGHT:-} ]]; then
   if [[ ! $BULK_CPU_WEIGHT =~ ^[0-9]+$ ]] ||
     (( BULK_CPU_WEIGHT < 1 || BULK_CPU_WEIGHT > 10000 )); then
